@@ -257,7 +257,7 @@ export const items: Record<string, Item> = {
 
 /** Lookup helper — returns undefined if not found */
 export function getItem(itemId: string): Item | undefined {
-    return items[itemId];
+    return Object.hasOwn(items, itemId) ? items[itemId] : undefined;
 }
 
 /** Get all items in a category */

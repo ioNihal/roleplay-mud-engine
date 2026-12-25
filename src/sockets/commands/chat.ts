@@ -229,7 +229,7 @@ registerCommand("w", (ctx: CommandContext, args: string[]) => {
 
     // Find target player
     const target = Array.from(players.values()).find(
-        p => p.name.toLowerCase() === targetName.toLowerCase()
+        p => p.location === ctx.player.location && p.name.toLowerCase() === targetName.toLowerCase()
     );
 
     if (!target) {
@@ -250,7 +250,7 @@ registerCommand("w", (ctx: CommandContext, args: string[]) => {
         name: ctx.player.name,
         message: `[WHISPER to ${target.name}]: ${message}`,
     });
-}, "Send a private message to a player", "/w [name] [message]");
+}, "Whisper to a nearby player", "/w [name] [message]");
 
 // ═══════════════════════════════════════════════════════════════
 //  /f [message] — Faction chat

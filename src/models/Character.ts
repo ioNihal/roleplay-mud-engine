@@ -1,6 +1,9 @@
 import { Schema, model } from "mongoose";
 
 const CharacterSchema = new Schema({
+    slot: { type: Number, min: 0, max: 1 },
+    inbox: [{ from: String, message: String, sentAt: Date }],
+    dispatch: { type: String, enum: ["available", "carrying", "delivered", "diverted"], default: "available" },
     userId: {
         type: Schema.Types.ObjectId,
         ref: "User",
@@ -195,4 +198,6 @@ const CharacterSchema = new Schema({
 
 }, { timestamps: true });
 
+CharacterSchema.index({ userId: 1, slot: 1 }, { unique: true, partialFilterExpression: { slot: { $exists: true } } });
+CharacterSchema.index({ name: 1 }, { unique: true, collation: { locale: "en", strength: 2 } });
 export const Character = model("Character", CharacterSchema);

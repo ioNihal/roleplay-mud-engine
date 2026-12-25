@@ -10,6 +10,18 @@ export type Job = {
 };
 
 export const jobs: Record<string, Job> = {
+    repair: {
+        id: "repair", name: "Dockside Mechanic", locationId: "harbor", requiredFaction: "mechanic",
+        description: "Repair the harbor freight lifts.", duration: 40, payout: 300
+    },
+    triage: {
+        id: "triage", name: "Hospital Triage", locationId: "all_saints", requiredFaction: "medic",
+        description: "Staff the hospital intake desk.", duration: 40, payout: 300
+    },
+    patrol: {
+        id: "patrol", name: "Police Patrol", locationId: "police_hq", requiredFaction: "police",
+        description: "Take a neighborhood patrol shift.", duration: 40, payout: 300
+    },
     sweeper: {
         id: "sweeper",
         name: "Street Sweeper",
@@ -47,7 +59,7 @@ export const jobs: Record<string, Job> = {
 };
 
 export function getJob(jobId: string): Job | undefined {
-    return jobs[jobId];
+    return Object.hasOwn(jobs, jobId) ? jobs[jobId] : undefined;
 }
 
 export function getJobsByLocation(locationId: string): Job[] {

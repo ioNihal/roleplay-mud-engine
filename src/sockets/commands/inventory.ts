@@ -1,359 +1,107 @@
-import { registerCommand } from "./index.js";
-import type { CommandContext } from "./index.js";
 import { Character } from "../../models/Character.js";
-import { getItem } from "../../data/items.js";
-import { applyVitalEffect } from "../vitals.js";
+import { getItem, items, type Item } from "../../data/items.js";
+import { registerCommand, tell, action, type CommandHandler } from "./index.js";
+import { vitals } from "../vitals.js";
 
-// ═══════════════════════════════════════════════════════════════
-//  /inv or /inventory — show inventory items
-// ═══════════════════════════════════════════════════════════════
+function soldHere(item: Item, location: string) {
+    if (item.category === "weapon") return location === "warehouse_district";
+    if (item.category === "medical") return location === "all_saints";
+    if (item.category === "misc") return location === "downtown" && item.id !== "lockpick";
+    return true;
+}
 
-registerCommand("inv", async (ctx: CommandContext) => {
-    const character = await Character.findOne({ characterId: ctx.player.characterId });
-    if (!character) {
-        ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: "Character not found." });
-        return;
+registerCommand("shop", ctx => {
+    const stock = Object.values(items).filter(item => soldHere(item, ctx.player.location));
+    ctx.socket.emit("shop", stock);
+    tell(ctx, `Local counter • /buy [item_id]\n${stock.map(i => `${i.id} • $${i.price} — ${i.name}`).join("\n")}\nMedical: all_saints • Electronics: downtown • Weapons: warehouse_district`);
+}, "Browse local goods", "/shop");
+
+registerCommand("buy", async (ctx, [id, raw = "1"]) => {
+    const item = getItem(id ?? "");
+    const quantity = Number(raw);
+    if (!item || !soldHere(item, ctx.player.location)) return tell(ctx, "See /shop for local items.", "error");
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 50 || (item.weaponStats && quantity !== 1))
+        return tell(ctx, "Buy 1–50 items or one weapon.", "error");
+    const c = await Character.findOne({ characterId: ctx.player.characterId }).orFail();
+    const cost = item.price * quantity;
+    if (c.cash < cost) return tell(ctx, "Not enough cash.", "error");
+    if (item.weaponStats) {
+        if (c.weapons.some(w => w.itemId === id)) return tell(ctx, "Already owned. Use /reload [weapon_id].", "error");
+        const ammo = item.weaponStats.ammoPerMag;
+        c.weapons.push({ itemId: item.id, ammo: Number.isFinite(ammo) ? ammo : 0 });
+    } else {
+        const existing = c.inventory.find(i => i.itemId === id);
+        if (existing) existing.quantity += quantity;
+        else c.inventory.push({ itemId: item.id, quantity });
     }
+    c.cash -= cost;
+    await c.save();
+    ctx.socket.emit("inventoryUpdate", { inventory: c.inventory, weapons: c.weapons });
+    ctx.socket.emit("vitalsUpdate", { cash: c.cash });
+    tell(ctx, `Bought ${quantity} × ${item.name} for $${cost}.`);
+}, "Buy supplies or equipment", "/buy [item_id] [quantity?]");
 
-    const itemsList = character.inventory;
-    if (!itemsList || itemsList.length === 0) {
-        ctx.socket.emit("chat", { channel: "system", name: "SYSTEM", message: "Your inventory is empty." });
-        return;
-    }
+const inventory: CommandHandler = async ctx => {
+    const c = await Character.findOne({ characterId: ctx.player.characterId }).orFail();
+    const lines = c.inventory.map(i => `${i.itemId} × ${i.quantity}`);
+    for (const w of c.weapons) lines.push(`${w.itemId} • ${w.ammo} rounds`);
+    tell(ctx, lines.join("\n") || "Inventory empty.");
+};
+registerCommand("inv", inventory, "Show items and weapons", "/inv");
+registerCommand("inventory", inventory, "Show items and weapons", "/inventory");
 
-    const lines = itemsList.map(invItem => {
-        const itemInfo = getItem(invItem.itemId);
-        const name = itemInfo ? itemInfo.name : invItem.itemId;
-        const desc = itemInfo ? itemInfo.description : "Unknown item";
-        return `  • ${name} (ID: ${invItem.itemId}, x${invItem.quantity}) — ${desc}`;
-    });
-
-    ctx.socket.emit("chat", {
-        channel: "system",
-        name: "SYSTEM",
-        message: `━━ YOUR INVENTORY ━━\n${lines.join("\n")}`,
-    });
-}, "Show your inventory items", "/inv");
-
-registerCommand("inventory", async (ctx: CommandContext) => {
-    const character = await Character.findOne({ characterId: ctx.player.characterId });
-    if (!character) return;
-    const itemsList = character.inventory;
-    if (!itemsList || itemsList.length === 0) {
-        ctx.socket.emit("chat", { channel: "system", name: "SYSTEM", message: "Your inventory is empty." });
-        return;
-    }
-    const lines = itemsList.map(invItem => {
-        const itemInfo = getItem(invItem.itemId);
-        return `  • ${itemInfo ? itemInfo.name : invItem.itemId} (ID: ${invItem.itemId}, x${invItem.quantity})`;
-    });
-    ctx.socket.emit("chat", {
-        channel: "system",
-        name: "SYSTEM",
-        message: `━━ YOUR INVENTORY ━━\n${lines.join("\n")}`,
-    });
-}, "Alias for /inv", "/inventory");
-
-// ═══════════════════════════════════════════════════════════════
-//  /eat [item_id] — eat food
-// ═══════════════════════════════════════════════════════════════
-
-registerCommand("eat", async (ctx: CommandContext, args: string[]) => {
-    if (ctx.player.isDead) {
-        ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: "You cannot eat while downed." });
-        return;
-    }
-
-    const character = await Character.findOne({ characterId: ctx.player.characterId });
-    if (!character) return;
-
-    const itemId = args[0]?.toLowerCase();
-    if (!itemId) {
-        const foods = character.inventory.filter(invItem => {
-            const item = getItem(invItem.itemId);
-            return item && item.category === "food";
-        });
-        if (foods.length === 0) {
-            ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: "You don't have any food in your inventory." });
-            return;
+const ground = new Map<string, Map<string, number>>();
+for (const verb of ["eat", "drink", "use", "drop", "pickup"]) {
+    registerCommand(verb, async (ctx, [id, raw = "1"]) => {
+        const p = ctx.player;
+        const pile = ground.get(p.location) ?? new Map<string, number>();
+        if (verb === "pickup" && !id)
+            return tell(ctx, [...pile].map(([key, n]) => `${key} × ${n}`).join("\n") || "Nothing on the ground.");
+        const item = getItem(id ?? "");
+        if (!item || !id) return tell(ctx, `Use /${verb} [item_id]. Check /inv.`, "error");
+        const c = await Character.findOne({ characterId: p.characterId }).orFail();
+        const entry = c.inventory.find(i => i.itemId === id);
+        const moving = verb === "pickup" || verb === "drop";
+        const n = moving ? Number(raw) : 1;
+        if (!Number.isSafeInteger(n) || n < 1) return tell(ctx, "Invalid quantity.", "error");
+        const available = pile.get(id) ?? 0;
+        if (verb === "pickup") {
+            if (available < n) return tell(ctx, "Not enough on the ground.", "error");
+            if (entry) entry.quantity += n;
+            else c.inventory.push({ itemId: id, quantity: n });
+        } else {
+            if (!entry || entry.quantity < n) return tell(ctx, "Not enough in inventory.", "error");
+            if (verb === "drop" && ((id === "phone" && p.call) || (id === "radio_device" && p.radioFrequency)))
+                return tell(ctx, "End the call or turn off your radio before dropping it.", "error");
+            if (!moving) {
+                if (!["food", "drink", "medical"].includes(item.category) ||
+                    (verb === "eat" && item.category !== "food") || (verb === "drink" && item.category !== "drink"))
+                    return tell(ctx, "This item cannot be used that way.", "error");
+                for (const key of ["health", "energy", "hunger", "thirst"] as const)
+                    c[key] = Math.min(100, p[key] + (item.effects[key] ?? 0));
+            }
+            if (entry.quantity === n) c.inventory.splice(c.inventory.indexOf(entry), 1);
+            else entry.quantity -= n;
         }
-        const foodList = foods.map(f => {
-            const item = getItem(f.itemId);
-            return `${item?.name || f.itemId} (ID: ${f.itemId}, x${f.quantity})`;
-        }).join(", ");
-        ctx.socket.emit("chat", { channel: "system", name: "SYSTEM", message: `Usage: /eat [item_id]\nYour foods: ${foodList}` });
-        return;
-    }
-
-    const invItemIndex = character.inventory.findIndex(i => i.itemId.toLowerCase() === itemId);
-    if (invItemIndex === -1) {
-        ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: `You do not have "${itemId}" in your inventory.` });
-        return;
-    }
-
-    const invItem = character.inventory[invItemIndex]!;
-    const item = getItem(invItem.itemId);
-    if (!item || item.category !== "food") {
-        ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: `"${item?.name || itemId}" is not a food item.` });
-        return;
-    }
-
-    // Decrement inventory
-    invItem.quantity -= 1;
-    if (invItem.quantity <= 0) {
-        character.inventory.splice(invItemIndex, 1);
-    } else {
-        character.markModified("inventory");
-    }
-    await character.save();
-
-    // Apply effect
-    await applyVitalEffect(ctx.socket.id, item.effects, ctx.io);
-
-    // Announce to the room
-    ctx.io.to(ctx.player.location).emit("chat", {
-        channel: "action",
-        name: ctx.player.name,
-        message: `** ${ctx.player.name} eats a ${item.name}. **`,
-    });
-
-    // Notify client of updated inventory
-    ctx.socket.emit("inventoryUpdate", { inventory: character.inventory });
-}, "Consume a food item to restore hunger", "/eat [item_id]");
-
-// ═══════════════════════════════════════════════════════════════
-//  /drink [item_id] — drink beverages
-// ═══════════════════════════════════════════════════════════════
-
-registerCommand("drink", async (ctx: CommandContext, args: string[]) => {
-    if (ctx.player.isDead) {
-        ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: "You cannot drink while downed." });
-        return;
-    }
-
-    const character = await Character.findOne({ characterId: ctx.player.characterId });
-    if (!character) return;
-
-    const itemId = args[0]?.toLowerCase();
-    if (!itemId) {
-        const drinks = character.inventory.filter(invItem => {
-            const item = getItem(invItem.itemId);
-            return item && item.category === "drink";
-        });
-        if (drinks.length === 0) {
-            ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: "You don't have any drinks in your inventory." });
-            return;
+        await c.save();
+        if (moving) {
+            const remaining = available + (verb === "drop" ? n : -n);
+            if (remaining) pile.set(id, remaining);
+            else pile.delete(id);
+            ground.set(p.location, pile);
+        } else {
+            Object.assign(p, { health: c.health, hunger: c.hunger, thirst: c.thirst, energy: c.energy });
+            ctx.socket.emit("vitalsUpdate", vitals(p));
         }
-        const drinkList = drinks.map(f => {
-            const item = getItem(f.itemId);
-            return `${item?.name || f.itemId} (ID: ${f.itemId}, x${f.quantity})`;
-        }).join(", ");
-        ctx.socket.emit("chat", { channel: "system", name: "SYSTEM", message: `Usage: /drink [item_id]\nYour drinks: ${drinkList}` });
-        return;
-    }
+        ctx.socket.emit("inventoryUpdate", { inventory: c.inventory, weapons: c.weapons });
+        action(ctx, `${p.name} ${verb === "pickup" ? "picks up" : verb + "s"} ${n} × ${item.name}.`);
+    }, `${verb} an item`, `/${verb} [item_id]${["drop","pickup"].includes(verb) ? " [quantity?]" : ""}`);
+}
 
-    const invItemIndex = character.inventory.findIndex(i => i.itemId.toLowerCase() === itemId);
-    if (invItemIndex === -1) {
-        ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: `You do not have "${itemId}" in your inventory.` });
-        return;
-    }
-
-    const invItem = character.inventory[invItemIndex]!;
-    const item = getItem(invItem.itemId);
-    if (!item || item.category !== "drink") {
-        ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: `"${item?.name || itemId}" is not a drink item.` });
-        return;
-    }
-
-    // Decrement inventory
-    invItem.quantity -= 1;
-    if (invItem.quantity <= 0) {
-        character.inventory.splice(invItemIndex, 1);
-    } else {
-        character.markModified("inventory");
-    }
-    await character.save();
-
-    // Apply effect
-    await applyVitalEffect(ctx.socket.id, item.effects, ctx.io);
-
-    // Announce to the room
-    ctx.io.to(ctx.player.location).emit("chat", {
-        channel: "action",
-        name: ctx.player.name,
-        message: `** ${ctx.player.name} drinks a ${item.name}. **`,
-    });
-
-    // Notify client of updated inventory
-    ctx.socket.emit("inventoryUpdate", { inventory: character.inventory });
-}, "Consume a drink to restore thirst and energy", "/drink [item_id]");
-
-// ═══════════════════════════════════════════════════════════════
-//  /use [item_id] — generic item usage
-// ═══════════════════════════════════════════════════════════════
-
-registerCommand("use", async (ctx: CommandContext, args: string[]) => {
-    if (ctx.player.isDead) {
-        ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: "You cannot use items while downed." });
-        return;
-    }
-
-    const character = await Character.findOne({ characterId: ctx.player.characterId });
-    if (!character) return;
-
-    const itemId = args[0]?.toLowerCase();
-    if (!itemId) {
-        ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: "Usage: /use [item_id]" });
-        return;
-    }
-
-    const invItemIndex = character.inventory.findIndex(i => i.itemId.toLowerCase() === itemId);
-    if (invItemIndex === -1) {
-        ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: `You do not have "${itemId}" in your inventory.` });
-        return;
-    }
-
-    const invItem = character.inventory[invItemIndex]!;
-    const item = getItem(invItem.itemId);
-    if (!item) {
-        ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: "Invalid item." });
-        return;
-    }
-
-
-    // Direct implementation for all categories is cleaner and less hacky
-    if (item.category === "food") {
-        invItem.quantity -= 1;
-        if (invItem.quantity <= 0) character.inventory.splice(invItemIndex, 1);
-        else character.markModified("inventory");
-        await character.save();
-        await applyVitalEffect(ctx.socket.id, item.effects, ctx.io);
-        ctx.io.to(ctx.player.location).emit("chat", {
-            channel: "action",
-            name: ctx.player.name,
-            message: `** ${ctx.player.name} eats a ${item.name}. **`,
-        });
-    } else if (item.category === "drink") {
-        invItem.quantity -= 1;
-        if (invItem.quantity <= 0) character.inventory.splice(invItemIndex, 1);
-        else character.markModified("inventory");
-        await character.save();
-        await applyVitalEffect(ctx.socket.id, item.effects, ctx.io);
-        ctx.io.to(ctx.player.location).emit("chat", {
-            channel: "action",
-            name: ctx.player.name,
-            message: `** ${ctx.player.name} drinks a ${item.name}. **`,
-        });
-    } else if (item.category === "medical") {
-        invItem.quantity -= 1;
-        if (invItem.quantity <= 0) character.inventory.splice(invItemIndex, 1);
-        else character.markModified("inventory");
-        await character.save();
-        await applyVitalEffect(ctx.socket.id, item.effects, ctx.io);
-        ctx.io.to(ctx.player.location).emit("chat", {
-            channel: "action",
-            name: ctx.player.name,
-            message: `** ${ctx.player.name} uses a ${item.name}. **`,
-        });
-    } else {
-        ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: `You cannot use "${item.name}" this way. For weapons, use /draw.` });
-        return;
-    }
-
-    ctx.socket.emit("inventoryUpdate", { inventory: character.inventory });
-}, "Use an item from your inventory", "/use [item_id]");
-
-// ═══════════════════════════════════════════════════════════════
-//  /drop [item_id] [qty?] — drop item
-// ═══════════════════════════════════════════════════════════════
-
-registerCommand("drop", async (ctx: CommandContext, args: string[]) => {
-    const character = await Character.findOne({ characterId: ctx.player.characterId });
-    if (!character) return;
-
-    const itemId = args[0]?.toLowerCase();
-    if (!itemId) {
-        ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: "Usage: /drop [item_id] [quantity?]" });
-        return;
-    }
-
-    const qtyStr = args[1];
-    let qtyToDrop = 1;
-    if (qtyStr) {
-        qtyToDrop = parseInt(qtyStr, 10);
-        if (isNaN(qtyToDrop) || qtyToDrop <= 0) {
-            ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: "Invalid quantity." });
-            return;
-        }
-    }
-
-    const invItemIndex = character.inventory.findIndex(i => i.itemId.toLowerCase() === itemId);
-    if (invItemIndex === -1) {
-        ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: `You do not have "${itemId}" in your inventory.` });
-        return;
-    }
-
-    const invItem = character.inventory[invItemIndex]!;
-    if (invItem.quantity < qtyToDrop) {
-        ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: `You only have ${invItem.quantity} of "${itemId}".` });
-        return;
-    }
-
-    const item = getItem(invItem.itemId);
-    const itemName = item ? item.name : invItem.itemId;
-
-    // Deduct
-    invItem.quantity -= qtyToDrop;
-    if (invItem.quantity <= 0) {
-        character.inventory.splice(invItemIndex, 1);
-    } else {
-        character.markModified("inventory");
-    }
-    await character.save();
-
-    // Announce drop to the room
-    ctx.io.to(ctx.player.location).emit("chat", {
-        channel: "action",
-        name: ctx.player.name,
-        message: `** ${ctx.player.name} dropped ${qtyToDrop}x ${itemName} on the ground. **`,
-    });
-
-    // Send inventory update
-    ctx.socket.emit("inventoryUpdate", { inventory: character.inventory });
-}, "Drop an item from your inventory", "/drop [item_id] [quantity?]");
-
-// ═══════════════════════════════════════════════════════════════
-//  /stats — show character profile
-// ═══════════════════════════════════════════════════════════════
-
-registerCommand("stats", async (ctx: CommandContext) => {
-    const character = await Character.findOne({ characterId: ctx.player.characterId });
-    if (!character) {
-        ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: "Character not found." });
-        return;
-    }
-
-    const factionName = character.faction === "none" ? "None" : character.faction.toUpperCase();
-    const freq = character.radioFrequency ? `${character.radioFrequency} MHz` : "None";
-
-    const lines = [
-        `━━ CHARACTER PROFILE: ${character.name.toUpperCase()} ━━`,
-        `  Level: ${character.level} (XP: ${character.experience})`,
-        `  Faction: ${factionName} (Rank: ${character.factionRank})`,
-        `  Phone: ${character.phoneNumber ?? "None"} | Frequency: ${freq}`,
-        `  Wanted Level: ${"★".repeat(character.wantedLevel)}${"☆".repeat(5 - character.wantedLevel)}`,
-        `  Kills: ${character.killCount ?? 0} | Deaths: ${character.deathCount ?? 0}`,
-        `  Cash: $${character.cash} | Bank: $${character.bankBalance}`,
-        `━━ VITALS ━━`,
-        `  Health: ${ctx.player.health}%`,
-        `  Hunger: ${ctx.player.hunger}%`,
-        `  Thirst: ${ctx.player.thirst}%`,
-        `  Energy: ${ctx.player.energy}%`,
-    ];
-
-    ctx.socket.emit("chat", {
-        channel: "system",
-        name: "SYSTEM",
-        message: lines.join("\n"),
-    });
-}, "Show your character statistics", "/stats");
+registerCommand("stats", async ctx => {
+    const c = await Character.findOne({ characterId: ctx.player.characterId }).orFail();
+    tell(ctx, `${c.name} • Age ${c.age} • Level ${c.level} • ${c.experience} XP
+${c.faction} (rank ${c.factionRank}) • ${c.location} • Phone ${c.phoneNumber} • Radio ${ctx.player.radioFrequency ?? "off"}
+Health ${c.health} • Hunger ${c.hunger} • Thirst ${c.thirst} • Energy ${c.energy}
+Cash $${c.cash} • Bank $${c.bankBalance} • Wanted ${c.wantedLevel}/5 • Kills ${c.killCount} • Deaths ${c.deathCount}`);
+}, "See your character sheet", "/stats");

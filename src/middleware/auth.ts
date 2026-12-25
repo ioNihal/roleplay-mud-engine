@@ -19,7 +19,7 @@ export const authenticate = (req: AuthRequest, res: Response, next: NextFunction
     if (!token) return res.status(401).json({ error: "Unauthorized" });
 
     try {
-        const decoded = jwt.verify(token, process.env.JWT_SECRET!) as JwtPayload;
+        const decoded = verifySession(token);
         req.user = Object.freeze({
             userId: decoded.userId,
             discordId: decoded.discordId,
@@ -36,4 +36,10 @@ export const authenticate = (req: AuthRequest, res: Response, next: NextFunction
 
         return res.status(500).json({ error: "Authentication failure" });
     }
+}
+
+export function verifySession(token: string) {
+    return jwt.verify(token, process.env.JWT_SECRET!, {
+        algorithms: ["HS256"], issuer: process.env.WORLD_ID!
+    }) as JwtPayload & { exp: number };
 }

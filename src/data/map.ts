@@ -22,7 +22,7 @@ export const mapNodes: Record<string, MapNode> = {
             "The corporate heart of the city. Glass towers loom overhead, casting long shadows over crowded sidewalks. " +
             "Street vendors shout over the hum of traffic. The Maze Bank Tower dominates the skyline to the west. " +
             "There's a bank branch here for deposits and withdrawals.",
-        connections: ["all_saints", "harbor", "grove_street", "vinewood", "city_hall"],
+        connections: ["all_saints", "harbor", "grove_street", "vinewood", "city_hall", "police_hq"],
         zone: "civilian",
         safeZone: false,
         x: 500,

@@ -1,6 +1,6 @@
-import { User } from "@/models/User.js";
+import { User } from "../models/User.js";
 import { Router, type Response } from "express";
-import { authenticate, type AuthRequest } from "@/middleware/auth.js";
+import { authenticate, type AuthRequest } from "../middleware/auth.js";
 
 
 const router = Router();

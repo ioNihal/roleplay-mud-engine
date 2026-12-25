@@ -1,7 +1,7 @@
 import { Router } from "express";
 import axios from "axios";
 import jwt from 'jsonwebtoken';
-import { User } from "@/models/User.js";
+import { User } from "../models/User.js";
 import crypto from "crypto";
 
 
@@ -22,7 +22,7 @@ router.get("/discord", (_, res) => {
         client_id: process.env.DISCORD_CLIENT_ID as string,
         redirect_uri: process.env.DISCORD_REDIRECT_URI!,
         response_type: "code",
-        scope: "identify email",
+        scope: "identify",
         state,
     });
 
@@ -66,7 +66,7 @@ router.get('/discord/callback', async (req, res) => {
         let user = await User.findOneAndUpdate(
             { discordId: id },
             { username, avatar },
-            { upsert: true, new: true }
+            { upsert: true, returnDocument: "after" }
         );
 
         const token = jwt.sign(
@@ -75,7 +75,7 @@ router.get('/discord/callback', async (req, res) => {
                 discordId: id,
             },
             process.env.JWT_SECRET!,
-            { expiresIn: '7d' }
+            { expiresIn: '7d', issuer: process.env.WORLD_ID! }
         );
 
         const isProd = process.env.NODE_ENV === "production";
@@ -83,7 +83,7 @@ router.get('/discord/callback', async (req, res) => {
         res.cookie("session", token, {
             httpOnly: true,
             secure: isProd,
-            sameSite: isProd ? "none" : "lax",
+            sameSite: "lax",
             maxAge: 7 * 24 * 60 * 60 * 1000,
             path: "/",
         });
@@ -91,7 +91,7 @@ router.get('/discord/callback', async (req, res) => {
         res.redirect(process.env.CLIENT_URL!)
 
     } catch (err) {
-        console.error(err);
+        console.error("Discord login failed", axios.isAxiosError(err) ? err.response?.status : "account error");
         res.status(500).send('Discord Auth Failed');
     }
 });

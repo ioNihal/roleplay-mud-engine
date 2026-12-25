@@ -134,8 +134,8 @@ registerCommand("pay", async (ctx: CommandContext, args: string[]) => {
         return;
     }
 
-    const amount = parseInt(amountStr, 10);
-    if (isNaN(amount) || amount <= 0) {
+    const amount = Number(amountStr);
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
         ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: "Invalid payment amount." });
         return;
     }
@@ -169,8 +169,11 @@ registerCommand("pay", async (ctx: CommandContext, args: string[]) => {
     senderChar.cash -= amount;
     targetChar.cash = (targetChar.cash ?? 0) + amount;
 
-    await senderChar.save();
-    await targetChar.save();
+    await Character.db.transaction(async session => {
+        await senderChar.save({ session });
+        await targetChar.save({ session });
+    });
+    ctx.socket.emit("chat", { channel: "system", name: "SYSTEM", message: `Paid ${target.name} $${amount}.` });
 
     // Broadcast actions
     ctx.io.to(ctx.player.location).emit("chat", {
@@ -246,10 +249,10 @@ registerCommand("deposit", async (ctx: CommandContext, args: string[]) => {
     if (amountStr.toLowerCase() === "all") {
         amount = character.cash ?? 0;
     } else {
-        amount = parseInt(amountStr, 10);
+        amount = Number(amountStr);
     }
 
-    if (isNaN(amount) || amount <= 0) {
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
         ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: "Invalid deposit amount." });
         return;
     }
@@ -271,6 +274,7 @@ registerCommand("deposit", async (ctx: CommandContext, args: string[]) => {
         thirst: ctx.player.thirst,
         energy: ctx.player.energy,
         cash: character.cash,
+        bank: character.bankBalance,
     });
 
     ctx.socket.emit("chat", {
@@ -303,10 +307,10 @@ registerCommand("withdraw", async (ctx: CommandContext, args: string[]) => {
     if (amountStr.toLowerCase() === "all") {
         amount = character.bankBalance ?? 0;
     } else {
-        amount = parseInt(amountStr, 10);
+        amount = Number(amountStr);
     }
 
-    if (isNaN(amount) || amount <= 0) {
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
         ctx.socket.emit("chat", { channel: "error", name: "SYSTEM", message: "Invalid withdrawal amount." });
         return;
     }
@@ -328,6 +332,7 @@ registerCommand("withdraw", async (ctx: CommandContext, args: string[]) => {
         thirst: ctx.player.thirst,
         energy: ctx.player.energy,
         cash: character.cash,
+        bank: character.bankBalance,
     });
 
     ctx.socket.emit("chat", {

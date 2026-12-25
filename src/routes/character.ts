@@ -1,133 +1,47 @@
 import { Router } from "express";
-import { Character } from "@/models/Character.js";
-import { authenticate, type AuthRequest } from "@/middleware/auth.js";
+import { randomInt } from "node:crypto";
 import { nanoid } from "nanoid";
-import mongoose from "mongoose";
+import { Character } from "../models/Character.js";
+import { authenticate, type AuthRequest } from "../middleware/auth.js";
 
 const router = Router();
+router.use(authenticate);
 
-router.post("/", authenticate, async (req: AuthRequest, res) => {
-
-    const session = await mongoose.startSession();
-
-    try {
-        session.startTransaction();
-
-        const userId = req.user?.userId;
-        if (!userId) {
-            await session.abortTransaction();
-            return res.status(401).json({ message: "Unauthorized" });
+router.post("/", async (req: AuthRequest, res) => {
+    const userId = req.user!.userId;
+    const { name, age, backstory } = req.body ?? {};
+    if (typeof name !== "string" || !/^[A-Za-z]+_[A-Za-z]+$/.test(name) || name.length > 24)
+        return res.status(400).json({ message: "Use Firstname_Lastname (letters only, max 24 characters)." });
+    if (!Number.isInteger(age) || age < 18 || age > 120)
+        return res.status(400).json({ message: "Age must be a whole number from 18 to 120." });
+    if (typeof backstory !== "string" || backstory.length > 5000 || backstory.trim().split(/\s+/).length < 100)
+        return res.status(400).json({ message: "Write at least 100 words, up to 5000 characters." });
+    for (let attempt = 0; attempt < 6; attempt++) {
+        const owned = await Character.find({ userId }).select("slot").lean();
+        if (owned.length >= 2) return res.status(409).json({ message: "Maximum 2 characters allowed." });
+        try {
+            const character = await Character.create({
+                userId, slot: owned.some(c => c.slot === 0) ? 1 : 0,
+                name, age, backstory, characterId: nanoid(12),
+                avatar: `/avatar${randomInt(1, 3)}.webp`,
+                phoneNumber: String(randomInt(1000, attempt < 3 ? 10000 : 1000000)),
+                inventory: [{ itemId: "phone", quantity: 1 }, { itemId: "water_bottle", quantity: 2 }, { itemId: "burger", quantity: 1 }]
+            });
+            return res.status(201).json(character);
+        } catch (error) {
+            const duplicate = error as { code?: number; keyPattern?: { name?: number } };
+            if (duplicate.code !== 11000) throw error;
+            if (duplicate.keyPattern?.name) return res.status(409).json({ message: "Character name already taken." });
         }
-
-        const { name, age, backstory } = req.body;
-
-        if (!name || !name.includes("_")) {
-            await session.abortTransaction();
-            return res.status(400).json({ message: "Invalid character name format" });
-        }
-
-        if (backstory.trim().split(/\s+/).length < 100) {
-            await session.abortTransaction();
-            return res.status(400).json({ message: "Backstory must be at least 100 words" });
-        }
-
-        if (!age || typeof age !== "number" || age < 18 || age > 120) {
-            await session.abortTransaction();
-            return res.status(400).json({ message: "Invalid age value" });
-        }
-
-        const existingCount = await Character.countDocuments(
-            { userId },
-            { session }
-        );
-
-        if (existingCount >= 2) {
-            await session.abortTransaction();
-            return res.status(400).json({ message: "Maximum 2 characters allowed" });
-        }
-
-        const existingName = await Character.findOne(
-            { userId, name }
-        ).session(session);
-
-        if (existingName) {
-            await session.abortTransaction();
-            return res.status(400).json({ message: "Character name already exists" });
-        }
-
-        const avatars = ["/avatar1.webp", "/avatar2.webp"];
-        const avatar = avatars[Math.floor(Math.random() * avatars.length)] ?? null;
-
-        // Generate a unique 4-digit phone number (SAMP-style)
-        let phoneNumber: string;
-        let phoneExists = true;
-        do {
-            phoneNumber = String(Math.floor(1000 + Math.random() * 9000));
-            phoneExists = !!(await Character.findOne({ phoneNumber }).session(session));
-        } while (phoneExists);
-
-        const [newCharacter] = await Character.create([{
-            userId,
-            characterId: nanoid(12),
-            name,
-            age,
-            backstory,
-            avatar,
-            phoneNumber,
-            // Starter inventory — every new citizen gets a phone and a water bottle
-            inventory: [
-                { itemId: "phone", quantity: 1 },
-                { itemId: "water_bottle", quantity: 2 },
-            ],
-        }], { session });
-
-        await session.commitTransaction();
-
-        return res.status(201).json(newCharacter);
-
-    } catch (err) {
-        await session.abortTransaction();
-        console.error("Character creation failed:", err);
-        return res.status(500).json({ message: "Internal Server Error" });
-    } finally {
-        session.endSession();
     }
+    return res.status(503).json({ message: "Please retry registration." });
 });
-
-
-
-router.get("/", authenticate, async (req: AuthRequest, res) => {
-
-    const userId = req.user?.userId;
-    if (!userId) return res.status(401).json({ message: "Unauthorized" });
-
-    try {
-        const characters = await Character.find({ userId })
-            .select("characterId name age level avatar faction factionRank jobStatus location lastPlayed phoneNumber wantedLevel health hunger thirst energy")
-            .lean();
-
-        res.json(characters);
-    } catch (err) {
-        console.error("Failed to fetch characters:", err);
-        return res.status(500).json({ message: "Internal Server Error" });
-    }
+router.get("/", async (req: AuthRequest, res) => {
+    res.json(await Character.find({ userId: req.user!.userId }).select("-inbox -backstory -weapons -inventory").lean());
 });
-
-router.get("/:characterId", authenticate, async (req: AuthRequest, res) => {
-    try {
-        const { characterId } = req.params;
-        if (!characterId) {
-            return res.status(400).json({ message: "Character ID is required" });
-        }
-        const character = await Character.findOne({ characterId });
-        if (!character) {
-            return res.status(404).json({ message: "Character not found" });
-        }
-        res.json(character);
-    } catch (err) {
-        console.error("Failed to fetch character details:", err);
-        return res.status(500).json({ message: "Internal Server Error" });
-    }
+router.get("/:characterId", async (req: AuthRequest, res) => {
+    const character = await Character.findOne({ characterId: String(req.params.characterId), userId: req.user!.userId }).select("-inbox");
+    if (!character) return res.status(404).json({ message: "Character not found" });
+    res.json(character);
 });
-
 export default router;

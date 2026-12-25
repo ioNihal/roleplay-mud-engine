@@ -30,6 +30,14 @@ type CommandEntry = {
 
 const registry = new Map<string, CommandEntry>();
 
+export function tell(ctx: CommandContext, message: string, channel = "system") {
+    ctx.socket.emit("chat", { channel, name: "SYSTEM", message });
+}
+
+export function action(ctx: CommandContext, message: string) {
+    ctx.io.to(ctx.player.location).emit("chat", { channel: "action", name: "SYSTEM", message });
+}
+
 /**
  * Register a new command.
  */
