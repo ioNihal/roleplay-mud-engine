@@ -24,8 +24,11 @@ for (const key of ["MONGO_URI", "WORLD_ID", "JWT_SECRET", "CLIENT_URL", "DISCORD
 }
 if (!/^[a-z0-9_]{1,40}$/.test(env.WORLD_ID!) || env.JWT_SECRET!.length < 32)
     throw new Error("Set a lowercase WORLD_ID and a unique JWT_SECRET of at least 32 characters.");
+const dbPrefix = env.DB_PREFIX?.trim() || "mud";
+if (!/^[a-z][a-z0-9_]{0,19}$/.test(dbPrefix))
+    throw new Error("Set DB_PREFIX to a lowercase database prefix starting with a letter (max 20 characters).");
 const origin = new URL(env.CLIENT_URL!).origin;
-await mongoose.connect(env.MONGO_URI!, { dbName: `lifex_${env.WORLD_ID}` });
+await mongoose.connect(env.MONGO_URI!, { dbName: `${dbPrefix}_${env.WORLD_ID}` });
 const hello = await mongoose.connection.db!.admin().command({ hello: 1 });
 if (!hello.setName && hello.msg !== "isdbgrid") throw new Error("MongoDB replica set required for money transfers. See compose.yaml.");
 await Promise.all([Character.init(), User.init()]);
@@ -56,4 +59,4 @@ app.get("/api/world", (_, res) => res.json({
     id: env.WORLD_ID, protocol: 1, commands: getAllCommands(), jobs: Object.values(jobs), items: Object.values(items)
 }));
 initSockets(io);
-server.listen(Number(env.PORT || 3000), () => console.log(`LifeX ${env.WORLD_ID} listening on ${env.PORT || 3000}`));
+server.listen(Number(env.PORT || 3000), () => console.log(`Roleplay MUD Engine (${env.WORLD_ID}) listening on ${env.PORT || 3000}`));

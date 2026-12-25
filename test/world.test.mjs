@@ -19,7 +19,7 @@ async function start(t, mongo, id) {
     const port = listener.address().port;
     await new Promise(resolve => listener.close(resolve));
     const server = spawn(process.execPath, ["dist/index.js"], {
-        env: { ...process.env, PORT: String(port), MONGO_URI: mongo.getUri(), WORLD_ID: id,
+        env: { ...process.env, PORT: String(port), MONGO_URI: mongo.getUri(), WORLD_ID: id, DB_PREFIX: "mud",
             JWT_SECRET: secret, CLIENT_URL: "http://localhost:3001", DISCORD_CLIENT_ID: "test",
             DISCORD_CLIENT_SECRET: "test", DISCORD_REDIRECT_URI: "http://localhost/test" },
         stdio: ["ignore", "pipe", "inherit"]
@@ -61,7 +61,7 @@ test("isolated worlds and multiplayer lifecycle", { timeout: 120000 }, async t =
         await mongo.stop();
     });
     const [a, b] = await Promise.all([start(t, mongo, "alpha"), start(t, mongo, "beta")]);
-    await mongoose.connect(mongo.getUri(), { dbName: "lifex_alpha" });
+    await mongoose.connect(mongo.getUri(), { dbName: "mud_alpha" });
     const characters = mongoose.connection.collection("characters");
     const owner = user(), alice = session("alpha", owner), bob = session("alpha", user());
     const create = await api(a, alice, "", "Alice_Lane");

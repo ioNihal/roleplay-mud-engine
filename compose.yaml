@@ -1,4 +1,4 @@
-name: lifex-${WORLD_ID:?Set WORLD_ID in .env}
+name: roleplay-mud-engine-${DB_PREFIX:-mud}-${WORLD_ID:?Set WORLD_ID in .env}
 services:
   database:
     image: mongo:7
@@ -29,6 +29,7 @@ services:
       PORT: "3000"
       MONGO_URI: mongodb://database:27017/?replicaSet=rs0
       WORLD_ID: ${WORLD_ID}
+      DB_PREFIX: ${DB_PREFIX:-mud}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
       CLIENT_URL: ${CLIENT_URL:?Set CLIENT_URL}
       DISCORD_CLIENT_ID: ${DISCORD_CLIENT_ID:?Set DISCORD_CLIENT_ID}
